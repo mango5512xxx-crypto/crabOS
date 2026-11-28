@@ -1,0 +1,8 @@
+#!/bin/sh
+export HOME=/root
+H="$(hostname)"
+grep -q "$H" /etc/hosts 2>/dev/null || echo "127.0.0.1 localhost $H" >> /etc/hosts
+if ! pidof udevd >/dev/null 2>&1; then
+    udevd --daemon && udevadm trigger && udevadm settle
+fi
+exec openvt -c 1 -s -w -- startx -- vt1

@@ -19,4 +19,4 @@ hostname -F /etc/hostname 2>/dev/null || hostname crabOS
 clear
 fastfetch 2>/dev/null || true
 
-exec setsid cttyhack /bin/sh
+while :; do setsid cttyhack /bin/sh || /bin/sh </dev/tty0 >/dev/tty0 2>&1; sleep 1; done
