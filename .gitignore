@@ -1,0 +1,14 @@
+# Временные папки и артефакты сборки
+out/
+work/
+rootfs/
+musl-out/
+*.iso
+*.tar.gz
+*.tar.xz
+*.img
+
+# Распакованные исходники (их качает build.sh)
+linux-*/
+busybox-*/
+musl-*/
