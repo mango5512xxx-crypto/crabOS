@@ -45,12 +45,20 @@ if [ ! -f "$ISO_KERNEL" ] || [ "$INITRD" -nt "$ISO_KERNEL" ] || [ "$KERNEL" -nt 
         cd "$LINUX_DIR"
         cp .config "$TMP/kernel.config.saved" 2>/dev/null || true
         cp "$ROOT_DIR/configs/linux.config" .config
-        sed -i 's|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE="../out/initramfs.cpio.gz"|' .config
-        sed -i 's|^CONFIG_CMDLINE=.*|CONFIG_CMDLINE="console=ttyS0 rdinit=/init"|' .config
-        sed -i 's|^CONFIG_CMDLINE_BOOL=.*|CONFIG_CMDLINE_BOOL=y|' .config
-        sed -i 's|^# CONFIG_CMDLINE_OVERRIDE is not set$|CONFIG_CMDLINE_OVERRIDE=y|' .config
-        sed -i 's|^CONFIG_CMDLINE_OVERRIDE=.*|CONFIG_CMDLINE_OVERRIDE=y|' .config
-        grep -q '^CONFIG_CMDLINE_OVERRIDE=y' .config || echo 'CONFIG_CMDLINE_OVERRIDE=y' >> .config
+
+        # Надёжно вшиваем initramfs по полному пути
+        sed -i '/CONFIG_INITRAMFS_SOURCE/d' .config
+        echo "CONFIG_INITRAMFS_SOURCE=\"$INITRD\"" >> .config
+
+        # Включаем EFI Stub и графическую консоль для UEFI
+        ./scripts/config --enable EFI --enable EFI_STUB --enable FB --enable FB_EFI --enable FRAMEBUFFER_CONSOLE --enable DRM_SIMPLEDRM 2>/dev/null || true
+
+        # Выводим логи и в serial (ttyS0), и на основной экран (tty0)
+        sed -i '/CONFIG_CMDLINE/d' .config
+        echo 'CONFIG_CMDLINE_BOOL=y' >> .config
+        echo 'CONFIG_CMDLINE="console=ttyS0 console=tty0 rdinit=/init"' >> .config
+        echo 'CONFIG_CMDLINE_OVERRIDE=y' >> .config
+
         make olddefconfig >/dev/null
         make -j"$(nproc)" bzImage >/dev/null
         cp arch/x86/boot/bzImage "$ISO_KERNEL"
@@ -91,7 +99,7 @@ timeout 0
 prompt 0
 label crabos
   kernel /bzImage
-  append rdinit=/init console=ttyS0
+  append rdinit=/init console=ttyS0 console=tty0
 EOF
     BIOS_ARG=(-b isolinux.bin -c boot.cat -no-emul-boot -boot-load-size 4 -boot-info-table)
 else
@@ -103,6 +111,7 @@ xorriso -as mkisofs \
     -o "$ISO" \
     -V CRABOS -J -r \
     -e esp.img -no-emul-boot \
+    -isohybrid-gpt-basdat \
     "${BIOS_ARG[@]}" \
     "$TREE" >/dev/null
 
