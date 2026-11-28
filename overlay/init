@@ -9,4 +9,6 @@ mountpoint -q /sys || mount -t sysfs none /sys
 mountpoint -q /dev || mount -t devtmpfs none /dev
 hostname crabOS 2>/dev/null || true
 echo "=== Welcome to crabOS ==="
+clear
+crabfetch
 exec setsid cttyhack /bin/sh
