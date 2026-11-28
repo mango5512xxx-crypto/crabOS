@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build a bootable UEFI live ISO from the already-built crabOS artifacts.
-# Requires: xorriso, mtools (mkfs.fat, mmd, mcopy), kernel source tree.
+# UEFI + BIOS hybrid live ISO builder (no kernel recompilation).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -8,15 +7,16 @@ cd "$ROOT_DIR"
 
 KERNEL="$ROOT_DIR/out/bzImage"
 INITRD="$ROOT_DIR/out/initramfs.cpio.gz"
-ISO_KERNEL="$ROOT_DIR/out/bzImage-iso"
 ISO="$ROOT_DIR/crabos.iso"
+CMDLINE="rdinit=/init console=ttyS0 console=tty0"
 
 for f in "$KERNEL" "$INITRD"; do
     if [ ! -f "$f" ]; then
-        echo "Error: missing $f. Run ./build.sh first." >&2
+        echo "Error: missing $f. Run ./build.sh or ./quick-build.sh first." >&2
         exit 1
     fi
 done
+
 for cmd in xorriso mkfs.fat mmd mcopy; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         echo "Error: $cmd not found. Install xorriso and mtools." >&2
@@ -24,95 +24,112 @@ for cmd in xorriso mkfs.fat mmd mcopy; do
     fi
 done
 
-LINUX_DIR=""
-for d in "$ROOT_DIR"/linux-*/; do
-    [ -f "$d/Makefile" ] && LINUX_DIR="$d" && break
-done
-if [ -z "$LINUX_DIR" ]; then
-    echo "Error: kernel source tree (linux-*/) not found." >&2
-    exit 1
-fi
-
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d -p "$ROOT_DIR")"
 trap 'rm -rf "$TMP"' EXIT
 
-# --- 1. Self-contained kernel for the ISO ---------------------------------
-# The EFI stub is booted directly by firmware, so it needs the initramfs
-# built in and the live command line forced (no external bootloader).
-if [ ! -f "$ISO_KERNEL" ] || [ "$INITRD" -nt "$ISO_KERNEL" ] || [ "$KERNEL" -nt "$ISO_KERNEL" ]; then
-    echo "Building ISO kernel with embedded initramfs..."
-    (
-        cd "$LINUX_DIR"
-        cp .config "$TMP/kernel.config.saved" 2>/dev/null || true
-        cp "$ROOT_DIR/configs/linux.config" .config
+# --- 1. EFI System Partition (FAT32) --------------------------------------
+# Size: kernel + initramfs + 16 MB headroom (FAT32 needs >= ~33 MB anyway).
+TOTAL_MB=$(( ($(stat -c%s "$KERNEL") + $(stat -c%s "$INITRD")) / 1024 / 1024 + 16 ))
+[ "$TOTAL_MB" -lt 64 ] && TOTAL_MB=64
 
-        # Надёжно вшиваем initramfs по полному пути
-        sed -i '/CONFIG_INITRAMFS_SOURCE/d' .config
-        echo "CONFIG_INITRAMFS_SOURCE=\"$INITRD\"" >> .config
+ESP="$TMP/esp.img"
+dd if=/dev/zero of="$ESP" bs=1M count="$TOTAL_MB" status=none
+mkfs.fat -F32 -n CRABOS "$ESP" >/dev/null
+mmd -i "$ESP" ::/EFI ::/EFI/BOOT >/dev/null
 
-        # Включаем EFI Stub и графическую консоль для UEFI
-        ./scripts/config --enable EFI --enable EFI_STUB --enable FB --enable FB_EFI --enable FRAMEBUFFER_CONSOLE --enable DRM_SIMPLEDRM 2>/dev/null || true
+# Firmware runs \EFI\BOOT\BOOTX64.EFI DIRECTLY, with no command line, and does
+# NOT execute startup.nsh. So the kernel alone can't find its initrd. Wrap
+# kernel + initrd + cmdline into a single Unified Kernel Image (UKI) instead.
+UKI="$TMP/BOOTX64.EFI"
+STUB=""
+for s in /usr/lib/systemd/boot/efi/linuxx64.efi.stub /usr/lib/gummiboot/linuxx64.efi.stub; do
+    [ -f "$s" ] && STUB="$s" && break
+done
 
-        # Выводим логи и в serial (ttyS0), и на основной экран (tty0)
-        sed -i '/CONFIG_CMDLINE/d' .config
-        echo 'CONFIG_CMDLINE_BOOL=y' >> .config
-        echo 'CONFIG_CMDLINE="console=ttyS0 console=tty0 rdinit=/init"' >> .config
-        echo 'CONFIG_CMDLINE_OVERRIDE=y' >> .config
-
-        make olddefconfig >/dev/null
-        make -j"$(nproc)" bzImage >/dev/null
-        cp arch/x86/boot/bzImage "$ISO_KERNEL"
-        if [ -f "$TMP/kernel.config.saved" ]; then
-            cp "$TMP/kernel.config.saved" .config
-        fi
-    )
+if command -v ukify >/dev/null 2>&1; then
+    ukify build --linux="$KERNEL" --initrd="$INITRD" --cmdline="$CMDLINE" --output="$UKI" >/dev/null
+elif [ -n "$STUB" ] && command -v objcopy >/dev/null 2>&1; then
+    printf '%s' "$CMDLINE" > "$TMP/cmdline"
+    OSREL=()
+    [ -f /etc/os-release ] && OSREL=(--add-section .osrel=/etc/os-release --change-section-vma .osrel=0x20000)
+    objcopy ${OSREL[@]+"${OSREL[@]}"} \
+        --add-section .cmdline="$TMP/cmdline" --change-section-vma .cmdline=0x30000 \
+        --add-section .linux="$KERNEL"        --change-section-vma .linux=0x2000000 \
+        --add-section .initrd="$INITRD"       --change-section-vma .initrd=0x3000000 \
+        "$STUB" "$UKI"
 fi
 
-# --- 2. EFI System Partition (FAT12 for broad firmware compatibility) ----
-# 31 MB with 8 KB clusters stays within FAT12 limits and fits the kernel.
-ESP="$TMP/esp.img"
-dd if=/dev/zero of="$ESP" bs=1M count=31 status=none
-mkfs.fat -F12 -s 16 -n CRABOS "$ESP" >/dev/null 2>&1
-mmd -i "$ESP" ::/EFI ::/EFI/BOOT >/dev/null
-mcopy -i "$ESP" "$ISO_KERNEL" ::/EFI/BOOT/BOOTX64.EFI >/dev/null
-printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$TMP/startup.nsh"
-mcopy -i "$ESP" "$TMP/startup.nsh" ::/startup.nsh >/dev/null
+if [ -f "$UKI" ]; then
+    mcopy -i "$ESP" "$UKI" ::/EFI/BOOT/BOOTX64.EFI >/dev/null
+else
+    echo "WARNING: no ukify / systemd EFI stub found -> UEFI boot will NOT work without a" >&2
+    echo "         bootloader (install systemd-ukify or systemd-boot-efi). BIOS boot is unaffected." >&2
+    mcopy -i "$ESP" "$KERNEL" ::/EFI/BOOT/BOOTX64.EFI >/dev/null
+    mcopy -i "$ESP" "$INITRD" ::/initramfs.cpio.gz >/dev/null
+    # Only helps when the user starts it manually from the UEFI shell.
+    printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI initrd=\\initramfs.cpio.gz %s\n' "$CMDLINE" > "$TMP/startup.nsh"
+    mcopy -i "$ESP" "$TMP/startup.nsh" ::/startup.nsh >/dev/null
+fi
 
-# --- 3. ISO tree ----------------------------------------------------------
+# --- 2. ISO tree ----------------------------------------------------------
 TREE="$TMP/iso"
 mkdir -p "$TREE"
-cp "$ISO_KERNEL" "$TREE/bzImage"
+cp "$KERNEL" "$TREE/bzImage"
 cp "$INITRD" "$TREE/initramfs.cpio.gz"
-cp "$ESP" "$TREE/esp.img"
+mv "$ESP" "$TREE/esp.img"
 
-# --- 4. Optional BIOS boot via isolinux ----------------------------------
-BIOS_ARG=()
+# --- 3. Optional BIOS boot via isolinux ----------------------------------
+BIOS_ARGS=()
+ISOHYBRID_MBR=()
 ISOLINUX=""
-for f in /usr/share/syslinux/isolinux.bin /usr/lib/syslinux/isolinux.bin; do
+for f in /usr/share/syslinux/isolinux.bin /usr/lib/syslinux/isolinux.bin /usr/lib/syslinux/bios/isolinux.bin /usr/lib/ISOLINUX/isolinux.bin; do
     [ -f "$f" ] && ISOLINUX="$f" && break
 done
+
 if [ -n "$ISOLINUX" ]; then
+    SYSLINUX_DIR="$(dirname "$ISOLINUX")"
     cp "$ISOLINUX" "$TREE/isolinux.bin"
-    cat > "$TREE/isolinux.cfg" <<'EOF'
+    for c32 in "$SYSLINUX_DIR/ldlinux.c32" /usr/lib/syslinux/modules/bios/ldlinux.c32; do
+        if [ -f "$c32" ]; then cp "$c32" "$TREE/ldlinux.c32"; break; fi
+    done
+
+    for mbr in "$SYSLINUX_DIR/isohdpfx.bin" /usr/share/syslinux/isohdpfx.bin /usr/lib/syslinux/mbr/isohdpfx.bin /usr/lib/ISOLINUX/isohdpfx.bin; do
+        if [ -f "$mbr" ]; then
+            ISOHYBRID_MBR=(-isohybrid-mbr "$mbr")
+            break
+        fi
+    done
+
+    cat > "$TREE/isolinux.cfg" << CFG
 default crabos
-timeout 0
+timeout 10
 prompt 0
 label crabos
   kernel /bzImage
-  append rdinit=/init console=ttyS0 console=tty0
-EOF
-    BIOS_ARG=(-b isolinux.bin -c boot.cat -no-emul-boot -boot-load-size 4 -boot-info-table)
+  initrd /initramfs.cpio.gz
+  append $CMDLINE
+CFG
+    BIOS_ARGS=(
+        -b isolinux.bin
+        -c boot.cat
+        -no-emul-boot
+        -boot-load-size 4
+        -boot-info-table
+        -eltorito-alt-boot
+    )
 else
-    echo "Note: isolinux.bin not found; the ISO will boot via UEFI only."
+    echo "Note: isolinux not found, building a UEFI-only ISO." >&2
 fi
 
-# --- 5. Build the ISO -----------------------------------------------------
+# --- 4. Build the ISO -----------------------------------------------------
+# ${arr[@]+"${arr[@]}"}: empty arrays are "unbound" under set -u on bash < 4.4.
 xorriso -as mkisofs \
     -o "$ISO" \
     -V CRABOS -J -r \
+    ${ISOHYBRID_MBR[@]+"${ISOHYBRID_MBR[@]}"} \
+    ${BIOS_ARGS[@]+"${BIOS_ARGS[@]}"} \
     -e esp.img -no-emul-boot \
     -isohybrid-gpt-basdat \
-    "${BIOS_ARG[@]}" \
-    "$TREE" >/dev/null
+    "$TREE"
 
 echo "ISO ready: $ISO"

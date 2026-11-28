@@ -12,3 +12,13 @@ musl-out/
 linux-*/
 busybox-*/
 musl-*/
+test-disk.img
+crabos.iso
+crab-install/target/
+overlay/bin/crab-install
+linux-6.18.65/
+musl-1.2.6/
+busybox-1.38.0/
+*.tar.bz2
+*.part
+index.html

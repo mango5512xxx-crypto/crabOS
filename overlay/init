@@ -1,14 +1,20 @@
 #!/bin/sh
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-exec </dev/console >/dev/console 2>&1
+
+ip link set lo up 2>/dev/null || true
+for iface in /sys/class/net/*; do
+    dev=$(basename "$iface")
+    [ "$dev" = "lo" ] && continue
+    ip link set "$dev" up 2>/dev/null || true
+    udhcpc -i "$dev" -s /usr/share/udhcpc/default.script -b -q >/dev/null 2>&1 &
+done
+
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-export HOME=/root
-export TERM=linux
-mountpoint -q /proc || mount -t proc none /proc
-mountpoint -q /sys || mount -t sysfs none /sys
-mountpoint -q /dev || mount -t devtmpfs none /dev
-hostname crabOS 2>/dev/null || true
-echo "=== Welcome to crabOS ==="
+hostname -F /etc/hostname 2>/dev/null || hostname crabOS
+
 clear
-crabfetch
+fastfetch 2>/dev/null || true
+
 exec setsid cttyhack /bin/sh
