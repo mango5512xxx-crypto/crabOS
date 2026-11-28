@@ -1,0 +1,6 @@
+#!/bin/sh
+i=0
+while [ ! -d /sys/class/net/eth0 ] && [ "$i" -lt 15 ]; do sleep 1; i=$((i+1)); done
+ip link set lo up
+ip link set eth0 up || exit 0
+udhcpc -i eth0 -q -n -t 5 -s /usr/share/udhcpc/default.script

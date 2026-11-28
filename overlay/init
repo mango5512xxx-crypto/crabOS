@@ -1,4 +1,6 @@
 #!/bin/sh
+(/usr/sbin/kb us >/dev/null 2>&1 &)
+(/usr/sbin/crab-net >/dev/null 2>&1 &)
 mount -t proc proc /proc 2>/dev/null || true
 mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true

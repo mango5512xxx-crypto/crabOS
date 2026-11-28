@@ -1,28 +1,17 @@
 #!/bin/sh
-[ -z "$1" ] && exit 1
-
 case "$1" in
-    deconfig)
-        ip addr flush dev "$interface"
-        ip link set "$interface" up
-        ;;
-    renew|bound)
-        ip addr flush dev "$interface"
-        ip addr add "$ip/$mask" dev "$interface"
-
-        if [ -n "$router" ]; then
-            ip route del default 2>/dev/null || true
-            for r in $router; do
-                ip route add default via "$r" dev "$interface"
-            done
-        fi
-
-        if [ -n "$dns" ]; then
-            : > /etc/resolv.conf
-            for d in $dns; do
-                echo "nameserver $d" >> /etc/resolv.conf
-            done
-        fi
-        ;;
+deconfig)
+    ip addr flush dev "$interface"
+    ip link set "$interface" up
+    ;;
+bound|renew)
+    ip addr flush dev "$interface"
+    ip addr add "$ip/${mask:-24}" dev "$interface"
+    ip route del default 2>/dev/null
+    for r in $router; do ip route add default via "$r" dev "$interface"; break; done
+    : > /etc/resolv.conf
+    for d in $dns; do echo "nameserver $d" >> /etc/resolv.conf; done
+    echo "nameserver 1.1.1.1" >> /etc/resolv.conf
+    ;;
 esac
 exit 0

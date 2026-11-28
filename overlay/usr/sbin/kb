@@ -1,0 +1,13 @@
+#!/bin/sh
+# Usage: kb [us|ru|ua]
+L="${1:-us}"
+i=0
+while [ ! -e /dev/tty0 ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+printf '\033%%G' > /dev/tty0
+kbd_mode -u -C /dev/tty0
+setfont /usr/share/consolefonts/cyr.psf -C /dev/tty0
+if [ -f "/usr/share/keymaps/$L.bmap" ]; then
+    loadkmap < "/usr/share/keymaps/$L.bmap"
+else
+    echo "kb: unknown layout '$L' (try: us ru ua)" >&2
+fi
